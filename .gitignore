@@ -1,26 +1,19 @@
 target/
-!.mvn/wrapper/maven-wrapper.jar
-
 *.log
 
-### STS ###
-.apt_generated
-.classpath
-.factorypath
-.project
-.settings
-.springBeans
-
-### IntelliJ IDEA ###
-.idea
+### IDEs ###
+.idea/
 *.iws
 *.iml
 *.ipr
+.vscode/
+.classpath
+.factorypath
+.project
+.settings/
+.apt_generated
+.springBeans
+.sts4-cache/
 
-### NetBeans ###
-nbproject/private/
-build/
-nbbuild/
-dist/
-nbdist/
-.nb-gradle/
+### OS ###
+.DS_Store

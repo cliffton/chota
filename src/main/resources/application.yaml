@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: chota
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+chota:
+  base-url: http://localhost:8080
+  code-length: 7
+  cache-ttl: PT1H
+  max-ttl-days: 365
+  max-collision-retries: 5
