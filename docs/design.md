@@ -44,7 +44,7 @@ I considered four ways to generate codes:
 | Pre-allocated id ranges | Each instance leases a block of ids from a central counter and encodes them | Coordination-free on the hot path and good at very large scale, but codes are still sequential within a block unless they are also permuted. Saved for the scaling section. |
 | **Random (chosen)** | 7 characters drawn uniformly from base62 using `SecureRandom` | Not enumerable, no coordination, one small class. The cost is an occasional collision, handled by the unique index. |
 
-The key space is 62^7 = 3,521,614,606,208, about 3.5 × 10¹². On create I generate a code and insert it. If the insert violates `link_code_uk`, I draw a new code and try again, up to 5 attempts in total, and then return 503. Each attempt is its own transaction, so a failed insert cannot poison the retry.
+The key space is 62^7 = 3,521,614,606,208, about 3.5 × 10¹². On create I generate a code and insert it. If the insert violates `link_code_uk`, I draw a new code and try again, up to 5 attempts in total, and then return 503. Only a unique violation of `link_code_uk` is retried; any other constraint violation is a real error and is not. Each attempt is its own transaction, so a failed insert cannot poison the retry.
 
 ### Collision math
 
@@ -78,14 +78,18 @@ Two known gaps. Unknown codes are not cached, so a client scanning random codes 
 
 **Redis down.** Redis is an optimisation, so its errors are caught and treated as a miss. The client timeout is 250 ms. Without anything else, a dead Redis would add that to every request (twice on a miss: once for the read, once for the write). So after any Redis error the app bypasses Redis entirely for 5 seconds, then tries once more. Measured locally with Redis stopped, the first redirect took 0.26 s and the following ones 5 to 8 ms. Readiness does not include Redis, so a Redis outage does not take the app out of rotation.
 
-**Postgres down.** I measured this once, locally, with Postgres stopped:
+**Postgres down.** Database failures are mapped to problem+json: no connection, a failed resource or a timeout returns 503 ("Database unavailable, try again later"), and any other database error returns 500 with a fixed message. The exception goes to the log, never to the client. The connection pool waits at most 2 seconds for a connection instead of Hikari's 30-second default. I measured this locally with the Postgres container stopped, three requests of each kind:
 
-- A redirect whose code was already in Redis still returned 302 in about 3 ms.
-- A redirect that needed the database returned 500 in about 20 ms.
-- A create returned 500 after 30 s: the connection pool's default timeout, which I haven't tuned.
-- Readiness reported DOWN (503) and liveness stayed UP.
+- A redirect whose code was already in Redis still returned 302, in 3 to 11 ms.
+- A redirect that needed the database returned 503 problem+json in 2.01 to 2.02 s.
+- A create returned 503 problem+json in 2.02 s.
+- Readiness returned 503 (`{"status":"DOWN"}`) in 2.01 to 2.02 s, and liveness stayed UP (200) in 5 to 12 ms.
 
-That leaves things to fix. The 500s are Spring's default error body, not problem+json. The pool timeout should be a few seconds, not 30. And readiness is a trade-off: reporting DOWN takes the instance out of a load balancer, which also stops it serving the redirects it could still answer from Redis. I chose to report DOWN because, without the database, every create and every cache miss fails.
+After Postgres was started again, readiness went back to UP and both redirects and creates worked, with no app restart.
+
+Readiness is a trade-off. Reporting DOWN takes the instance out of a load balancer, which also stops it serving the redirects it could still answer from Redis. I chose to report DOWN because, without the database, every create and every cache miss fails.
+
+Two operational notes. In production the actuator endpoints would go on a separate management port, not the public one. And the `cache="miss"` redirect timer counts every lookup that missed Redis, including unknown codes and failed lookups, so scanning traffic or an outage inflates it.
 
 **Collision retries exhausted.** This returns 503 with a problem+json body. As the math above shows, at realistic sizes this points to a bug rather than a full key space.
 

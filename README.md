@@ -31,16 +31,16 @@ $ curl -i -X POST localhost:8080/api/v1/links \
     -H 'content-type: application/json' \
     -d '{"url":"https://example.com/some/long/path","ttlDays":7}'
 HTTP/1.1 201
-Location: /api/v1/links/Ea6EoSB
+Location: /api/v1/links/bR51Njm
 Content-Type: application/json
 
-{"code":"Ea6EoSB","shortUrl":"http://localhost:8080/Ea6EoSB","url":"https://example.com/some/long/path","createdAt":"2026-12-02T06:12:14.265121383Z","expiresAt":"2026-12-09T06:12:14.265121383Z"}
+{"code":"bR51Njm","shortUrl":"http://localhost:8080/bR51Njm","url":"https://example.com/some/long/path","createdAt":"2026-12-02T06:38:43.067Z","expiresAt":"2026-12-09T06:38:43.067Z"}
 ```
 
 Follow it:
 
 ```console
-$ curl -i localhost:8080/Ea6EoSB
+$ curl -i localhost:8080/bR51Njm
 HTTP/1.1 302
 Location: https://example.com/some/long/path
 Cache-Control: no-store
@@ -48,18 +48,26 @@ Cache-Control: no-store
 
 Read its metadata with `GET /api/v1/links/{code}` (200, or 404 if unknown or expired).
 
+URLs are stored and redirected in ASCII form: non-ASCII characters are percent-encoded, so `https://de.wikipedia.org/wiki/Straße` redirects to `https://de.wikipedia.org/wiki/Stra%C3%9Fe`, which is what a browser would request.
+
 Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`:
 
 ```console
 $ curl -X POST localhost:8080/api/v1/links -H 'content-type: application/json' \
     -d '{"url":"javascript:alert(1)"}'
 {"detail":"URL scheme must be http or https","status":400,"title":"Invalid URL"}
+
+$ curl -X POST localhost:8080/api/v1/links -H 'content-type: application/json' \
+    -d '{"url":"https://example.com","ttlDays":400}'
+{"detail":"ttlDays: must be less than or equal to 365","status":400,"title":"Invalid request"}
 ```
 
 | Status | When |
 |---|---|
-| 400 | URL not absolute `http`/`https`, longer than 2,048 characters, or pointing back at chota; `ttlDays` out of range; malformed JSON |
+| 400 | URL not absolute `http`/`https`, longer than 2,048 characters once percent-encoded, or pointing back at chota; `ttlDays` out of range; malformed JSON |
 | 404 | Unknown code, expired link, or any path that is not a well-formed code |
+| 500 | Unexpected server error. The body has a fixed message; the cause goes to the log only |
+| 503 | Database unavailable (a request that needs Postgres while it is down) |
 | 503 | No free code found after 5 attempts (see the collision math in the design notes) |
 
 ## How it works
@@ -77,14 +85,15 @@ flowchart LR
 - **Codes** are 7 random base62 characters from `SecureRandom`. That gives 62^7, about 3.5 × 10¹², possible codes, and they can't be enumerated. A unique index catches collisions, and the app retries with a new code, up to 5 attempts in total.
 - **Redirects** use cache-aside. Redis stores the URL and its expiry under `chota:link:<code>`. The cache TTL is 1 hour or the link's remaining lifetime, whichever is shorter, and the expiry is re-checked on every hit.
 - **If Redis is down**, its errors are swallowed and the app reads from Postgres. After any Redis error it skips Redis for 5 seconds, so only the first request pays the 250 ms timeout. Measured with Redis stopped: first redirect 0.26 s, the ones after it 5 to 8 ms. Readiness does not depend on Redis.
+- **If Postgres is down**, redirects already in Redis keep working. Anything that needs the database returns a 503 problem+json once the 2-second connection timeout expires, and readiness reports DOWN. The measured numbers are in the design notes.
 - **Redirects are 302, not 301**, with `Cache-Control: no-store`, so browsers don't keep using a link after it expires.
-- **Operations:** Actuator liveness and readiness probes, Prometheus metrics at `/actuator/prometheus` (`chota_redirect_seconds{cache="hit|miss"}`, `chota_links_shortened_total`), and ECS-format JSON logs. Flyway owns the schema.
+- **Operations:** Actuator liveness and readiness probes, Prometheus metrics at `/actuator/prometheus` (`chota_redirect_seconds_count{cache="hit|miss"}`, plus `_sum` and `_max`, and `chota_links_shortened_total`), and ECS-format JSON logs. Flyway owns the schema.
 
 The reasoning behind each choice, the failure modes, and notes on scaling to billions of links are in **[docs/design.md](docs/design.md)**.
 
 ## Load test results
 
-Measured with [k6](https://k6.io) using `load/redirects.js`. The full method, every probe and the raw output are in [load/RESULTS.md](load/RESULTS.md).
+Measured with [k6](https://k6.io) using `load/redirects.js`. The method, a table of every probe and an excerpt of the final run's k6 summary are in [load/RESULTS.md](load/RESULTS.md).
 
 | | |
 |---|---|
@@ -118,12 +127,12 @@ docker compose --profile load down -v
 ./mvnw verify    # needs JDK 25 and Docker
 ```
 
-- **19 unit tests** cover the code generator and the URL validator, including `javascript:`, `data:`, relative and self-referencing URLs.
-- **21 integration tests** use Testcontainers to start real Postgres 18 and Redis 8. They cover:
-  - the service: expiry, the cache TTL cap, collision retry and give-up, and Redis failure with back-off;
-  - the HTTP API: status codes, headers, problem+json bodies and the OpenAPI spec.
+- **21 unit tests** cover the code generator and the URL validator, including `javascript:`, `data:`, relative and self-referencing URLs, and percent-encoding of non-ASCII URLs.
+- **28 integration tests** use Testcontainers to start real Postgres 18 and Redis 8. They cover:
+  - the service: expiry, the cache TTL cap, collision retry and give-up (and no retry on other constraint violations), and Redis failure with back-off;
+  - the HTTP API: status codes, headers, problem+json bodies (including 503 when the database is unavailable and 500 for unexpected errors), timestamps, and the OpenAPI spec.
 
-GitHub Actions runs `./mvnw verify` on every push and pull request.
+GitHub Actions runs `./mvnw verify` on every push to `master` and on every pull request.
 
 ## 2018 → 2026
 
