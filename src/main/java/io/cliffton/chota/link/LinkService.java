@@ -1,6 +1,8 @@
 package io.cliffton.chota.link;
 
 import io.cliffton.chota.config.ChotaProperties;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
@@ -19,15 +21,18 @@ public class LinkService {
 	private final UrlValidator validator;
 	private final ChotaProperties props;
 	private final Clock clock;
+	private final MeterRegistry meters;
 
 	public LinkService(LinkRepository repository, LinkCache cache, CodeGenerator codes,
-			UrlValidator validator, ChotaProperties props, Clock clock) {
+			UrlValidator validator, ChotaProperties props, Clock clock,
+			MeterRegistry meters) {
 		this.repository = repository;
 		this.cache = cache;
 		this.codes = codes;
 		this.validator = validator;
 		this.props = props;
 		this.clock = clock;
+		this.meters = meters;
 	}
 
 	// Deliberately not @Transactional: each saveAndFlush runs in its own transaction, so a
@@ -43,7 +48,9 @@ public class LinkService {
 		int attempts = props.maxCollisionRetries();
 		for (int i = 0; i < attempts; i++) {
 			try {
-				return toView(repository.saveAndFlush(Link.of(codes.next(), url, now, expiresAt)));
+				LinkView view = toView(repository.saveAndFlush(Link.of(codes.next(), url, now, expiresAt)));
+				meters.counter("chota.links.created").increment();
+				return view;
 			}
 			catch (DataIntegrityViolationException collision) {
 				// code already taken: draw another
@@ -61,11 +68,23 @@ public class LinkService {
 	}
 
 	public URI resolve(String code) {
-		Instant now = clock.instant();
-		Optional<CachedLink> hit = cache.get(code);
-		if (hit.isPresent() && !hit.get().isExpired(now)) {
-			return URI.create(hit.get().url());
+		Timer.Sample sample = Timer.start(meters);
+		String cacheResult = "miss";
+		try {
+			Optional<CachedLink> hit = cache.get(code);
+			if (hit.isPresent() && !hit.get().isExpired(clock.instant())) {
+				cacheResult = "hit";
+				return URI.create(hit.get().url());
+			}
+			return resolveFromDatabase(code);
 		}
+		finally {
+			sample.stop(meters.timer("chota.redirect", "cache", cacheResult));
+		}
+	}
+
+	private URI resolveFromDatabase(String code) {
+		Instant now = clock.instant();
 		Link link = repository.findByCode(code).orElseThrow(() -> new LinkNotFoundException(code));
 		if (link.isExpired(now)) {
 			throw new LinkNotFoundException(code);

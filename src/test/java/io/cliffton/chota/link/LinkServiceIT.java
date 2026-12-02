@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import io.cliffton.chota.TestcontainersConfig;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
@@ -74,6 +75,7 @@ class LinkServiceIT {
 	@Autowired LinkCache cache;
 	@Autowired MutableClock clock;
 	@Autowired JdbcTemplate jdbc;
+	@Autowired MeterRegistry meters;
 	@Autowired StringRedisTemplate redis;
 	@MockitoSpyBean CodeGenerator generator;
 	@MockitoSpyBean StringRedisTemplate redisSpy;
@@ -99,10 +101,17 @@ class LinkServiceIT {
 
 	@Test
 	void createThenResolve() {
+		double createdBefore = meters.counter("chota.links.created").count();
+		long missesBefore = meters.timer("chota.redirect", "cache", "miss").count();
+		long hitsBefore = meters.timer("chota.redirect", "cache", "hit").count();
 		LinkView view = service.create("https://example.com", null);
+		assertThat(meters.counter("chota.links.created").count() - createdBefore).isEqualTo(1.0);
 		assertThat(view.code()).hasSize(7);
 		assertThat(view.shortUrl()).isEqualTo(URI.create("http://localhost:8080/" + view.code()));
 		assertThat(service.resolve(view.code())).isEqualTo(URI.create("https://example.com"));
+		assertThat(meters.timer("chota.redirect", "cache", "miss").count() - missesBefore).isEqualTo(1);
+		assertThat(service.resolve(view.code())).isEqualTo(URI.create("https://example.com"));
+		assertThat(meters.timer("chota.redirect", "cache", "hit").count() - hitsBefore).isEqualTo(1);
 		assertThat(service.get(view.code()).code()).isEqualTo(view.code());
 	}
 
