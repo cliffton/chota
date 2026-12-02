@@ -37,11 +37,13 @@ services:
       retries: 10
 
   k6:
-    image: grafana/k6:1
+    image: grafana/k6:1.8.3
     profiles: ["load"]
-    command: run /scripts/smoke.js
+    command: run /scripts/redirects.js
     environment:
       BASE_URL: http://app:8080
+      RATE: ${RATE:-500}
+      DURATION: ${DURATION:-2m}
     volumes:
       - ./load:/scripts:ro
     depends_on:
