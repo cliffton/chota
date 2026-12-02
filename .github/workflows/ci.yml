@@ -21,3 +21,5 @@ jobs:
           cache: maven
       - name: Build and test
         run: ./mvnw -B verify
+      - name: Build the Docker image
+        run: docker build -t chota:ci .

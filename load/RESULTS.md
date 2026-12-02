@@ -6,7 +6,8 @@ Measured 2026-12-02 (probes and final run), with k6 against the docker compose s
 
 - Machine: Apple M2, 8 cores, 24 GB RAM (macOS, Darwin 25.6)
 - Docker Desktop VM: 8 CPUs, about 7.7 GB RAM. No per-container limits were set.
-- Versions: app built from this repo (Spring Boot 4, Java 25), `postgres:18`, `redis:8`, `grafana/k6:1.8.3`
+- Versions: app built from this repo at commit `00c53cc` (Spring Boot 4, Java 25), `postgres:18`, `redis:8`, `grafana/k6:1.8.3`
+- Later commits changed error handling, URL normalisation and timestamps. The cache-hit redirect path measured here is essentially unchanged, but it has not been re-measured on the current build.
 - Workload: `load/redirects.js`. `setup()` creates 1,000 links. Two scenarios run in parallel:
   `redirects` (`GET /{code}`, random code, redirect not followed, constant arrival rate `RATE`) and
   `creates` (`POST /api/v1/links`, constant arrival rate `RATE/10`).

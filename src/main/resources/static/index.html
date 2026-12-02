@@ -105,6 +105,7 @@
   }
 
   async function copyText(text, button) {
+    setTimeout(() => { button.textContent = 'Copy'; }, 2500);
     try {
       await navigator.clipboard.writeText(text);
       button.textContent = 'Copied';
