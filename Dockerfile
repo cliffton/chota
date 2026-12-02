@@ -1,14 +1,23 @@
-FROM openjdk:8
-ARG profile=dev
-ARG db_url=jdbc:h2:mem:bootexample;MODE=MySQL;DB_CLOSE_ON_EXIT=FALSE
-ARG db_username=8080
-ARG db_password=chota
-ENV spring_profiles_active=${profile}
-ENV spring_datasource_url=${db_url}
-ENV spring_datasource_username=${db_username}
-ENV spring_datasource_password=${db_password}
-RUN mkdir chota
-COPY target/chota-0.0.1-SNAPSHOT.jar chota/chota.jar
+# syntax=docker/dockerfile:1
+FROM eclipse-temurin:25-jdk AS build
+WORKDIR /workspace
+COPY mvnw pom.xml ./
+COPY .mvn .mvn
+COPY src src
+RUN --mount=type=cache,target=/root/.m2 \
+    sh ./mvnw -B -DskipTests package \
+ && cp target/chota-*.jar /workspace/app.jar
+
+FROM eclipse-temurin:25-jre
+# The JRE image ships neither curl nor wget; the healthcheck needs one.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 chota
+USER chota
+WORKDIR /app
+COPY --from=build /workspace/app.jar app.jar
 EXPOSE 8080
-WORKDIR chota
-ENTRYPOINT ["java","-jar","chota.jar"]
+HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=5 \
+  CMD curl -fsS http://localhost:8080/actuator/health/readiness || exit 1
+ENTRYPOINT ["java", "-jar", "app.jar"]

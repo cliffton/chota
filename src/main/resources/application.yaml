@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: chota
+  datasource:
+    hikari:
+      connection-timeout: 2000 # ms; Hikari binds this as a plain long
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  data:
+    redis:
+      timeout: 250ms
+      connect-timeout: 250ms
+
+chota:
+  base-url: http://localhost:8080
+  cache-ttl: PT1H
+  max-ttl-days: 365
+  max-create-attempts: 5
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+
+logging:
+  structured:
+    format:
+      console: ecs
