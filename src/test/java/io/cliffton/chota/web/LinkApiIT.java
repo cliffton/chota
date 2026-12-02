@@ -10,9 +10,12 @@ import com.jayway.jsonpath.JsonPath;
 import io.cliffton.chota.TestcontainersConfig;
 import io.cliffton.chota.link.LinkRepository;
 import java.net.http.HttpClient;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import org.hibernate.TransactionException;
+import org.hibernate.exception.GenericJDBCException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -26,6 +29,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.orm.jpa.JpaSystemException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -191,6 +195,35 @@ class LinkApiIT {
 			assertThat(body.read("$.detail", String.class)).isEqualTo("Database unavailable, try again later");
 			assertThat(r.getBody()).doesNotContain("secret-host", "CannotCreateTransaction", "EntityManager");
 		}
+	}
+
+	@Test
+	void pooledConnectionKilledByPostgresReturns503Problem() {
+		// What a connection already in the pool raises when Postgres shuts down (57P01) or the socket
+		// drops (08006): Hibernate's generic JDBC error, wrapped by Spring as JpaSystemException.
+		doThrow(killed("57P01", "terminating connection due to administrator command"))
+				.when(repository).saveAndFlush(any());
+		doThrow(killed("08006", "An I/O error occurred while sending to the backend"))
+				.when(repository).findByCode(anyString());
+		ResponseEntity<String> create = post("{\"url\":\"https://example.com/db-restart\"}");
+		ResponseEntity<String> miss = get("/zzzzzzz");
+
+		// After a fatal error the pool closes the connection, so the rollback fails with the pool's
+		// own error (no SQLSTATE), and Spring throws that instead of the original.
+		doThrow(new JpaSystemException(new TransactionException("Unable to rollback against JDBC Connection",
+				new SQLException("Connection is closed")))).when(repository).saveAndFlush(any());
+		ResponseEntity<String> rollbackFailed = post("{\"url\":\"https://example.com/db-restart\"}");
+
+		for (ResponseEntity<String> r : List.of(create, miss, rollbackFailed)) {
+			DocumentContext body = assertProblem(r, 503);
+			assertThat(body.read("$.detail", String.class)).isEqualTo("Database unavailable, try again later");
+			assertThat(r.getBody()).doesNotContain("administrator", "I/O error", "JDBC", "rollback");
+		}
+	}
+
+	private static JpaSystemException killed(String sqlState, String message) {
+		return new JpaSystemException(new GenericJDBCException("could not execute statement",
+				new SQLException("FATAL: " + message, sqlState)));
 	}
 
 	@Test

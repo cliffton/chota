@@ -78,12 +78,14 @@ Two known gaps. Unknown codes are not cached, so a client scanning random codes 
 
 **Redis down.** Redis is an optimisation, so its errors are caught and treated as a miss. The client timeout is 250 ms. Without anything else, a dead Redis would add that to every request (twice on a miss: once for the read, once for the write). So after any Redis error the app bypasses Redis entirely for 5 seconds, then tries once more. Measured locally with Redis stopped, the first redirect took 0.26 s and the following ones 5 to 8 ms. Readiness does not include Redis, so a Redis outage does not take the app out of rotation.
 
-**Postgres down.** Database failures are mapped to problem+json: no connection, a failed resource or a timeout returns 503 ("Database unavailable, try again later"), and any other database error returns 500 with a fixed message. The exception goes to the log, never to the client. The connection pool waits at most 2 seconds for a connection instead of Hikari's 30-second default. I measured this locally with the Postgres container stopped, three requests of each kind:
+**Postgres down.** Database failures are mapped to problem+json: no connection, a failed resource, a timeout or a lost connection returns 503 ("Database unavailable, try again later"), and any other database error returns 500 with a fixed message. The exception goes to the log, never to the client. The connection pool waits at most 2 seconds for a connection instead of Hikari's 30-second default. I measured this locally with the Postgres container stopped, three requests of each kind:
 
 - A redirect whose code was already in Redis still returned 302, in 3 to 11 ms.
 - A redirect that needed the database returned 503 problem+json in 2.01 to 2.02 s.
 - A create returned 503 problem+json in 2.02 s.
 - Readiness returned 503 (`{"status":"DOWN"}`) in 2.01 to 2.02 s, and liveness stayed UP (200) in 5 to 12 ms.
+
+Those requests all had to open a new connection. A request handed a connection that was already in the pool fails differently. Postgres closes it on shutdown with SQLSTATE `57P01` ("terminating connection due to administrator command"). Hibernate reports that as a generic JDBC error, not a connection failure. The pool then evicts the connection, so the rollback fails too, and Spring reports the rollback error in place of the original. A review found that the first request after a stop got a 500 this way. The handler now treats SQLSTATE classes `08` and `57P`, and the pool's "Connection is closed" error, as a lost connection. I re-measured by stopping Postgres five times under a warm pool, with eight requests each time (creates and cache misses alternating). All 40 returned 503, with no 500s. Requests that got a pooled connection failed within 20 ms, and the rest after the 2-second timeout.
 
 After Postgres was started again, readiness went back to UP and both redirects and creates worked, with no app restart.
 

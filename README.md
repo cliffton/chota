@@ -85,7 +85,7 @@ flowchart LR
 - **Codes** are 7 random base62 characters from `SecureRandom`. That gives 62^7, about 3.5 × 10¹², possible codes, and they can't be enumerated. A unique index catches collisions, and the app retries with a new code, up to 5 attempts in total.
 - **Redirects** use cache-aside. Redis stores the URL and its expiry under `chota:link:<code>`. The cache TTL is 1 hour or the link's remaining lifetime, whichever is shorter, and the expiry is re-checked on every hit.
 - **If Redis is down**, its errors are swallowed and the app reads from Postgres. After any Redis error it skips Redis for 5 seconds, so only the first request pays the 250 ms timeout. Measured with Redis stopped: first redirect 0.26 s, the ones after it 5 to 8 ms. Readiness does not depend on Redis.
-- **If Postgres is down**, redirects already in Redis keep working. Anything that needs the database returns a 503 problem+json once the 2-second connection timeout expires, and readiness reports DOWN. The measured numbers are in the design notes.
+- **If Postgres is down**, redirects already in Redis keep working. Anything that needs the database returns a 503 problem+json: at once if it was handed a pooled connection that Postgres has closed, or after the 2-second connection timeout if it had to open a new one. Readiness reports DOWN. The measured numbers are in the design notes.
 - **Redirects are 302, not 301**, with `Cache-Control: no-store`, so browsers don't keep using a link after it expires.
 - **Operations:** Actuator liveness and readiness probes, Prometheus metrics at `/actuator/prometheus` (`chota_redirect_seconds_count{cache="hit|miss"}`, plus `_sum` and `_max`, and `chota_links_shortened_total`), and ECS-format JSON logs. Flyway owns the schema.
 
@@ -128,9 +128,9 @@ docker compose --profile load down -v
 ```
 
 - **21 unit tests** cover the code generator and the URL validator, including `javascript:`, `data:`, relative and self-referencing URLs, and percent-encoding of non-ASCII URLs.
-- **28 integration tests** use Testcontainers to start real Postgres 18 and Redis 8. They cover:
+- **29 integration tests** use Testcontainers to start real Postgres 18 and Redis 8. They cover:
   - the service: expiry, the cache TTL cap, collision retry and give-up (and no retry on other constraint violations), and Redis failure with back-off;
-  - the HTTP API: status codes, headers, problem+json bodies (including 503 when the database is unavailable and 500 for unexpected errors), timestamps, and the OpenAPI spec.
+  - the HTTP API: status codes, headers, problem+json bodies (including 503 when the database is unavailable or a pooled connection is lost, and 500 for unexpected errors), timestamps, and the OpenAPI spec.
 
 GitHub Actions runs `./mvnw verify` on every push to `master` and on every pull request.
 
