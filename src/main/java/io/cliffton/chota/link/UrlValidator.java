@@ -46,7 +46,13 @@ public class UrlValidator {
 		if (host.equalsIgnoreCase(baseUrl.getHost()) && effectivePort(scheme, uri.getPort()) == effectivePort(baseUrl)) {
 			throw new InvalidUrlException("URL must not point at this shortener");
 		}
-		return URI.create(scheme + trimmed.substring(trimmed.indexOf(':')));
+		// Percent-encode any non-ASCII characters so the stored URL and the Location header are
+		// plain ASCII, exactly what a browser would request. The limit applies to the encoded form.
+		String normalized = URI.create(scheme + trimmed.substring(trimmed.indexOf(':'))).toASCIIString();
+		if (normalized.length() > MAX_LENGTH) {
+			throw new InvalidUrlException("URL is longer than " + MAX_LENGTH + " characters once encoded");
+		}
+		return URI.create(normalized);
 	}
 
 	private static int effectivePort(URI uri) {

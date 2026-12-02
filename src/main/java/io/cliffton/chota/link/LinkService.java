@@ -9,11 +9,19 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
+import org.hibernate.exception.ConstraintViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 @Service
 public class LinkService {
+
+	private static final Logger log = LoggerFactory.getLogger(LinkService.class);
+	/** The unique index on {@code link.code}, from V1__create_link.sql. */
+	static final String CODE_CONSTRAINT = "link_code_uk";
+	private static final String UNIQUE_VIOLATION = "23505";
 
 	private final LinkRepository repository;
 	private final LinkCache cache;
@@ -39,24 +47,40 @@ public class LinkService {
 	// unique-key violation on one attempt cannot poison the retry.
 	public LinkView create(String rawUrl, Integer ttlDays) {
 		if (ttlDays != null && (ttlDays < 1 || ttlDays > props.maxTtlDays())) {
-			throw new IllegalArgumentException("ttlDays must be between 1 and " + props.maxTtlDays());
+			throw new InvalidTtlException(props.maxTtlDays());
 		}
 		String url = validator.validate(rawUrl).toString();
-		Instant now = clock.instant();
+		// Postgres stores microseconds; truncating to millis makes POST and GET responses agree.
+		Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
 		Instant expiresAt = ttlDays == null ? null : now.plus(ttlDays, ChronoUnit.DAYS);
 
-		int attempts = props.maxCollisionRetries();
-		for (int i = 0; i < attempts; i++) {
+		int attempts = props.maxCreateAttempts();
+		for (int i = 1; i <= attempts; i++) {
+			String code = codes.next();
 			try {
-				LinkView view = toView(repository.saveAndFlush(Link.of(codes.next(), url, now, expiresAt)));
+				LinkView view = toView(repository.saveAndFlush(Link.of(code, url, now, expiresAt)));
 				meters.counter("chota.links.shortened").increment();
 				return view;
 			}
-			catch (DataIntegrityViolationException collision) {
-				// code already taken: draw another
+			catch (DataIntegrityViolationException e) {
+				if (!isCodeCollision(e)) {
+					throw e;
+				}
+				log.debug("Code {} already taken (attempt {} of {}); drawing another", code, i, attempts);
 			}
 		}
 		throw new CodeSpaceExhaustedException(attempts);
+	}
+
+	/** True only for a unique violation of {@link #CODE_CONSTRAINT}; any other violation is a real error. */
+	private static boolean isCodeCollision(DataIntegrityViolationException e) {
+		for (Throwable t = e.getCause(); t != null; t = t.getCause()) {
+			if (t instanceof ConstraintViolationException cve) {
+				return UNIQUE_VIOLATION.equals(cve.getSQLState())
+						&& CODE_CONSTRAINT.equalsIgnoreCase(cve.getConstraintName());
+			}
+		}
+		return false;
 	}
 
 	public LinkView get(String code) {

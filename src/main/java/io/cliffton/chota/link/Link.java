@@ -18,7 +18,8 @@ public class Link {
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long id;
 
-	@Column(nullable = false, unique = true, length = 7, columnDefinition = "char(7)")
+	@Column(nullable = false, unique = true, length = CodeGenerator.CODE_LENGTH,
+			columnDefinition = "char(" + CodeGenerator.CODE_LENGTH + ")")
 	@JdbcTypeCode(SqlTypes.CHAR)
 	private String code;
 

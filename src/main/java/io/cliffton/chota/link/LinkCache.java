@@ -49,10 +49,15 @@ public class LinkCache {
 		return false;
 	}
 
-	private void startBypass() {
+	private void startBypass(DataAccessException e) {
 		if (bypassUntil.getAndSet(clock.millis() + BACKOFF.toMillis()) == 0) {
-			log.warn("Redis failed; bypassing the cache for {}", BACKOFF);
+			log.warn("Redis failed; bypassing the cache for {}: {}", BACKOFF, e.toString());
 		}
+	}
+
+	/** Ends any backoff window immediately. For tests that simulate a Redis failure. */
+	void resetBackoff() {
+		bypassUntil.set(0);
 	}
 
 	public Optional<CachedLink> get(String code) {
@@ -64,7 +69,7 @@ public class LinkCache {
 			return value == null ? Optional.empty() : decode(value);
 		}
 		catch (DataAccessException e) {
-			startBypass();
+			startBypass(e);
 			return Optional.empty();
 		}
 	}
@@ -78,7 +83,7 @@ public class LinkCache {
 			redis.opsForValue().set(PREFIX + code, expiry + "|" + url, ttl);
 		}
 		catch (DataAccessException e) {
-			startBypass();
+			startBypass(e);
 		}
 	}
 

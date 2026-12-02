@@ -1,9 +1,9 @@
 spring:
-  mvc:
-    problemdetails:
-      enabled: true
   application:
     name: chota
+  datasource:
+    hikari:
+      connection-timeout: 2000 # ms; Hikari binds this as a plain long
   jpa:
     hibernate:
       ddl-auto: validate
@@ -15,10 +15,9 @@ spring:
 
 chota:
   base-url: http://localhost:8080
-  code-length: 7
   cache-ttl: PT1H
   max-ttl-days: 365
-  max-collision-retries: 5
+  max-create-attempts: 5
 
 management:
   endpoints:

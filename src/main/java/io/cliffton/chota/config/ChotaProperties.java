@@ -7,8 +7,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "chota")
 public record ChotaProperties(
 		URI baseUrl,
-		int codeLength,
 		Duration cacheTtl,
 		int maxTtlDays,
-		int maxCollisionRetries) {
+		int maxCreateAttempts) {
 }

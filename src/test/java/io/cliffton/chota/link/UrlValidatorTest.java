@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 class UrlValidatorTest {
 
 	private final UrlValidator validator = new UrlValidator(
-			new ChotaProperties(URI.create("http://localhost:8080"), 7, Duration.ofHours(1), 365, 5));
+			new ChotaProperties(URI.create("http://localhost:8080"), Duration.ofHours(1), 365, 5));
 
 	private static String urlOfLength(int length) {
 		String prefix = "https://x.com/";
@@ -68,6 +68,21 @@ class UrlValidatorTest {
 		URI uri = validator.validate("HTTPS://Example.com/x");
 		assertThat(uri.getScheme()).isEqualTo("https");
 		assertThat(uri.getHost()).isEqualTo("Example.com");
+	}
+
+	@Test
+	void percentEncodesNonAsciiCharacters() {
+		assertThat(validator.validate("https://de.wikipedia.org/wiki/Straße"))
+				.hasToString("https://de.wikipedia.org/wiki/Stra%C3%9Fe");
+	}
+
+	@Test
+	void checksLengthAfterPercentEncoding() {
+		String url = urlOfLength(2047) + "ß";
+		assertThat(url).hasSize(2048);
+		assertThatThrownBy(() -> validator.validate(url))
+				.isInstanceOf(InvalidUrlException.class)
+				.hasMessageContaining("2048");
 	}
 
 	@Test

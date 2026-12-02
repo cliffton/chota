@@ -1,8 +1,6 @@
 package io.cliffton.chota.web;
 
-import io.cliffton.chota.config.ChotaProperties;
 import io.cliffton.chota.link.CodeGenerator;
-import io.cliffton.chota.link.LinkNotFoundException;
 import io.cliffton.chota.link.LinkService;
 import io.swagger.v3.oas.annotations.Hidden;
 import java.net.URI;
@@ -19,18 +17,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class RedirectController {
 
 	private final LinkService service;
-	private final int codeLength;
 
-	public RedirectController(LinkService service, ChotaProperties props) {
+	public RedirectController(LinkService service) {
 		this.service = service;
-		this.codeLength = props.codeLength();
 	}
 
-	@GetMapping("/{code:[0-9A-Za-z]{7}}")
+	// The regex admits only well-formed codes; any other path falls through to a 404.
+	@GetMapping("/{code:[0-9A-Za-z]{" + CodeGenerator.CODE_LENGTH + "}}")
 	public ResponseEntity<Void> redirect(@PathVariable String code) {
-		if (!CodeGenerator.isWellFormed(code, codeLength)) {
-			throw new LinkNotFoundException(code);
-		}
 		URI target = service.resolve(code);
 		return ResponseEntity.status(HttpStatus.FOUND)
 				.header(HttpHeaders.LOCATION, target.toString())

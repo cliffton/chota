@@ -1,6 +1,5 @@
 package io.cliffton.chota.web;
 
-import io.cliffton.chota.config.ChotaProperties;
 import io.cliffton.chota.link.CodeGenerator;
 import io.cliffton.chota.link.LinkNotFoundException;
 import io.cliffton.chota.link.LinkService;
@@ -21,11 +20,9 @@ import org.springframework.web.bind.annotation.RestController;
 public class LinkController {
 
 	private final LinkService service;
-	private final int codeLength;
 
-	public LinkController(LinkService service, ChotaProperties props) {
+	public LinkController(LinkService service) {
 		this.service = service;
-		this.codeLength = props.codeLength();
 	}
 
 	@Operation(summary = "Create a short link")
@@ -38,7 +35,7 @@ public class LinkController {
 	@Operation(summary = "Get link metadata")
 	@GetMapping("/{code}")
 	public LinkView get(@PathVariable String code) {
-		if (!CodeGenerator.isWellFormed(code, codeLength)) {
+		if (!CodeGenerator.isWellFormed(code)) {
 			throw new LinkNotFoundException(code);
 		}
 		return service.get(code);

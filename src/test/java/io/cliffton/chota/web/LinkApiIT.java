@@ -1,12 +1,18 @@
 package io.cliffton.chota.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 
+import com.jayway.jsonpath.DocumentContext;
+import com.jayway.jsonpath.JsonPath;
 import io.cliffton.chota.TestcontainersConfig;
+import io.cliffton.chota.link.LinkRepository;
 import java.net.http.HttpClient;
+import java.time.Instant;
+import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,11 +21,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.InvalidDataAccessResourceUsageException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.client.RestClient;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -29,6 +38,7 @@ class LinkApiIT {
 	@LocalServerPort int port;
 	@Autowired JdbcTemplate jdbc;
 	@Autowired StringRedisTemplate redis;
+	@MockitoSpyBean LinkRepository repository;
 
 	RestClient client;
 
@@ -56,31 +66,55 @@ class LinkApiIT {
 		return client.get().uri(path).retrieve().toEntity(String.class);
 	}
 
-	private static String codeOf(String body) {
-		Matcher m = Pattern.compile("\"code\"\\s*:\\s*\"([^\"]+)\"").matcher(body);
-		assertThat(m.find()).isTrue();
-		return m.group(1);
+	private static DocumentContext json(ResponseEntity<String> r) {
+		return JsonPath.parse(r.getBody());
 	}
 
-	private static void assertProblem(ResponseEntity<String> r, int status) {
+	private static String codeOf(ResponseEntity<String> r) {
+		return json(r).read("$.code");
+	}
+
+	private static DocumentContext assertProblem(ResponseEntity<String> r, int status) {
 		assertThat(r.getStatusCode().value()).isEqualTo(status);
 		assertThat(r.getHeaders().getContentType()).isNotNull();
 		assertThat(r.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)).isTrue();
+		DocumentContext body = json(r);
+		assertThat(body.read("$.status", Integer.class)).isEqualTo(status);
+		return body;
 	}
 
 	@Test
 	void createReturns201WithLocationAndBody() {
 		ResponseEntity<String> r = post("{\"url\":\"https://example.com/a\",\"ttlDays\":7}");
 		assertThat(r.getStatusCode().value()).isEqualTo(201);
-		String code = codeOf(r.getBody());
+		DocumentContext body = json(r);
+		String code = body.read("$.code");
+		assertThat(code).hasSize(7);
 		assertThat(r.getHeaders().getLocation().toString()).endsWith("/api/v1/links/" + code);
-		assertThat(r.getBody()).contains("\"shortUrl\"", "\"url\"", "\"createdAt\"", "\"expiresAt\"",
-				"https://example.com/a");
+		assertThat(body.read("$.shortUrl", String.class)).isEqualTo("http://localhost:8080/" + code);
+		assertThat(body.read("$.url", String.class)).isEqualTo("https://example.com/a");
+		Instant createdAt = Instant.parse(body.read("$.createdAt"));
+		Instant expiresAt = Instant.parse(body.read("$.expiresAt"));
+		assertThat(expiresAt).isEqualTo(createdAt.plusSeconds(7 * 86_400));
+	}
+
+	@Test
+	void createAndGetReturnIdenticalMillisecondTimestamps() {
+		ResponseEntity<String> created = post("{\"url\":\"https://example.com/t\",\"ttlDays\":3}");
+		assertThat(created.getStatusCode().value()).isEqualTo(201);
+		DocumentContext posted = json(created);
+		DocumentContext fetched = json(get("/api/v1/links/" + posted.read("$.code")));
+		String createdAt = posted.read("$.createdAt");
+		String expiresAt = posted.read("$.expiresAt");
+		assertThat(fetched.read("$.createdAt", String.class)).isEqualTo(createdAt);
+		assertThat(fetched.read("$.expiresAt", String.class)).isEqualTo(expiresAt);
+		assertThat(Instant.parse(createdAt).getNano() % 1_000_000).isZero();
+		assertThat(Instant.parse(expiresAt).getNano() % 1_000_000).isZero();
 	}
 
 	@Test
 	void redirectReturns302ToTarget() {
-		String code = codeOf(post("{\"url\":\"https://example.com/target\"}").getBody());
+		String code = codeOf(post("{\"url\":\"https://example.com/target\"}"));
 		ResponseEntity<String> r = get("/" + code);
 		assertThat(r.getStatusCode().value()).isEqualTo(302);
 		assertThat(r.getHeaders().getLocation().toString()).isEqualTo("https://example.com/target");
@@ -88,10 +122,21 @@ class LinkApiIT {
 	}
 
 	@Test
+	void nonAsciiUrlIsStoredAndRedirectedAsPercentEncodedAscii() {
+		ResponseEntity<String> created = post("{\"url\":\"https://de.wikipedia.org/wiki/Straße\"}");
+		assertThat(created.getStatusCode().value()).isEqualTo(201);
+		assertThat(json(created).read("$.url", String.class))
+				.isEqualTo("https://de.wikipedia.org/wiki/Stra%C3%9Fe");
+		ResponseEntity<String> r = get("/" + codeOf(created));
+		assertThat(r.getStatusCode().value()).isEqualTo(302);
+		assertThat(r.getHeaders().getFirst("Location")).isEqualTo("https://de.wikipedia.org/wiki/Stra%C3%9Fe");
+	}
+
+	@Test
 	void createRejectsUnsafeUrlWith400Problem() {
-		ResponseEntity<String> r = post("{\"url\":\"javascript:alert(1)\"}");
-		assertProblem(r, 400);
-		assertThat(r.getBody()).containsIgnoringCase("scheme");
+		DocumentContext body = assertProblem(post("{\"url\":\"javascript:alert(1)\"}"), 400);
+		assertThat(body.read("$.title", String.class)).isEqualTo("Invalid URL");
+		assertThat(body.read("$.detail", String.class)).isEqualTo("URL scheme must be http or https");
 	}
 
 	@Test
@@ -100,10 +145,19 @@ class LinkApiIT {
 	}
 
 	@Test
-	void createRejectsBlankUrlAndBadTtlWith400() {
-		assertProblem(post("{\"url\":\"\"}"), 400);
-		assertProblem(post("{\"url\":\"https://example.com\",\"ttlDays\":0}"), 400);
-		assertProblem(post("{\"url\":\"https://example.com\",\"ttlDays\":1000}"), 400);
+	void createRejectsBlankUrlWith400() {
+		DocumentContext body = assertProblem(post("{\"url\":\"\"}"), 400);
+		assertThat(body.read("$.title", String.class)).isEqualTo("Invalid request");
+		assertThat(body.read("$.detail", String.class)).isEqualTo("url: must not be blank");
+	}
+
+	@Test
+	void createRejectsTtlOutOfRangeWith400() {
+		DocumentContext low = assertProblem(post("{\"url\":\"https://example.com\",\"ttlDays\":0}"), 400);
+		assertThat(low.read("$.title", String.class)).isEqualTo("Invalid request");
+		assertThat(low.read("$.detail", String.class)).isEqualTo("ttlDays: must be greater than or equal to 1");
+		DocumentContext high = assertProblem(post("{\"url\":\"https://example.com\",\"ttlDays\":366}"), 400);
+		assertThat(high.read("$.detail", String.class)).isEqualTo("ttlDays: must be less than or equal to 365");
 	}
 
 	@ParameterizedTest
@@ -114,18 +168,57 @@ class LinkApiIT {
 
 	@Test
 	void getMetadataReturns200And404() {
-		String code = codeOf(post("{\"url\":\"https://example.com/m\"}").getBody());
+		String code = codeOf(post("{\"url\":\"https://example.com/m\"}"));
 		ResponseEntity<String> ok = get("/api/v1/links/" + code);
 		assertThat(ok.getStatusCode().value()).isEqualTo(200);
-		assertThat(ok.getBody()).contains(code, "https://example.com/m");
+		assertThat(json(ok).read("$.code", String.class)).isEqualTo(code);
+		assertThat(json(ok).read("$.url", String.class)).isEqualTo("https://example.com/m");
 		assertProblem(get("/api/v1/links/zzzzzzz"), 404);
 		assertProblem(get("/api/v1/links/bad"), 404);
+	}
+
+	@Test
+	void databaseUnavailableReturns503ProblemForCreateAndRedirectMiss() {
+		CannotCreateTransactionException down = new CannotCreateTransactionException(
+				"Could not open JPA EntityManager for transaction: secret-host:5432");
+		doThrow(down).when(repository).saveAndFlush(any());
+		doThrow(down).when(repository).findByCode(anyString());
+
+		for (ResponseEntity<String> r : List.of(
+				post("{\"url\":\"https://example.com/db-down\"}"), get("/zzzzzzz"))) {
+			DocumentContext body = assertProblem(r, 503);
+			assertThat(body.read("$.title", String.class)).isEqualTo("Service unavailable");
+			assertThat(body.read("$.detail", String.class)).isEqualTo("Database unavailable, try again later");
+			assertThat(r.getBody()).doesNotContain("secret-host", "CannotCreateTransaction", "EntityManager");
+		}
+	}
+
+	@Test
+	void otherDatabaseErrorReturns500ProblemWithoutLeakingDetails() {
+		doThrow(new InvalidDataAccessResourceUsageException("relation \"secret_table\" does not exist"))
+				.when(repository).findByCode(anyString());
+		ResponseEntity<String> r = get("/api/v1/links/zzzzzzz");
+		DocumentContext body = assertProblem(r, 500);
+		assertThat(body.read("$.title", String.class)).isEqualTo("Internal error");
+		assertThat(body.read("$.detail", String.class)).isEqualTo("Unexpected error, try again later");
+		assertThat(r.getBody()).doesNotContain("secret_table", "InvalidDataAccess");
+	}
+
+	@Test
+	void unexpectedExceptionReturns500ProblemWithoutLeakingDetails() {
+		doThrow(new IllegalArgumentException("secret internal detail"))
+				.when(repository).findByCode(anyString());
+		ResponseEntity<String> r = get("/api/v1/links/zzzzzzz");
+		DocumentContext body = assertProblem(r, 500);
+		assertThat(body.read("$.title", String.class)).isEqualTo("Internal error");
+		assertThat(body.read("$.detail", String.class)).isEqualTo("Unexpected error, try again later");
+		assertThat(r.getBody()).doesNotContain("secret internal detail", "IllegalArgument");
 	}
 
 	@Test
 	void openApiIsServed() {
 		ResponseEntity<String> r = get("/v3/api-docs");
 		assertThat(r.getStatusCode().value()).isEqualTo(200);
-		assertThat(r.getBody()).contains("/api/v1/links");
+		assertThat(json(r).read("$.paths['/api/v1/links']", Object.class)).isNotNull();
 	}
 }
