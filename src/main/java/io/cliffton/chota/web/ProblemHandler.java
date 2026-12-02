@@ -4,6 +4,7 @@ import io.cliffton.chota.link.CodeSpaceExhaustedException;
 import io.cliffton.chota.link.InvalidTtlException;
 import io.cliffton.chota.link.InvalidUrlException;
 import io.cliffton.chota.link.LinkNotFoundException;
+import java.sql.SQLException;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -85,9 +86,39 @@ public class ProblemHandler extends ResponseEntityExceptionHandler {
 
 	@ExceptionHandler(DataAccessException.class)
 	ProblemDetail databaseError(DataAccessException e) {
+		if (isConnectionLoss(e)) {
+			return databaseUnavailable(e);
+		}
 		log.error("Unexpected database error", e);
 		return internalError();
 	}
+
+	/**
+	 * True if a pooled connection died under us. When Postgres shuts down or restarts, connections
+	 * already in the pool fail with SQLSTATE 57P01 ("terminating connection due to administrator
+	 * command") or a class 08 connection error. Hibernate reports those as a generic JDBC error rather
+	 * than a resource failure, so they are recognised here by SQLSTATE: class 08 (connection
+	 * exception) and 57P (operator intervention).
+	 *
+	 * <p>HikariCP evicts a connection as soon as it sees one of those states, so the rollback that
+	 * follows fails with the pool's own "Connection is closed" error, which has no SQLSTATE, and Spring
+	 * reports that rollback failure in place of the original error. That case is matched too.
+	 */
+	static boolean isConnectionLoss(Throwable e) {
+		for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+			if (t instanceof SQLException sql) {
+				String state = sql.getSQLState();
+				if (state == null ? POOL_CLOSED_CONNECTION.equals(sql.getMessage())
+						: state.startsWith("08") || state.startsWith("57P")) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/** HikariCP's message for any call on a connection it has already closed. */
+	private static final String POOL_CLOSED_CONNECTION = "Connection is closed";
 
 	@ExceptionHandler(Exception.class)
 	ProblemDetail unexpected(Exception e) {
