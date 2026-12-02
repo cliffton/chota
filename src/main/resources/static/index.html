@@ -3,38 +3,91 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>chota</title>
+<meta name="color-scheme" content="light dark">
+<title>chota · URL shortener</title>
 <style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
-  form { display: grid; gap: .75rem; }
-  label { display: grid; gap: .25rem; font-weight: 600; }
-  input, select, button { font: inherit; padding: .5rem; border: 1px solid #888; border-radius: 4px; }
-  button { background: #222; color: #fff; cursor: pointer; }
-  #result { margin-top: 1.5rem; display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #5d6675; --border: #d8dce3;
+    --accent: #2f5bea; --accent-hover: #2149c8; --ok-bg: #eef3ff; --err: #b3261e; --err-bg: #fdecea;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11141a; --card: #1a1f28; --text: #e6e9ef; --muted: #9aa3b2; --border: #2e3542;
+      --accent: #6b8cff; --accent-hover: #86a0ff; --ok-bg: #1f2a44; --err: #ff8a80; --err-bg: #3a1f1f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: start center;
+    padding: 4rem 1rem; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { width: 100%; max-width: 32rem; }
+  header { margin-bottom: 1.5rem; }
+  h1 { margin: 0; font-size: 2rem; letter-spacing: -.02em; }
+  header p { margin: .25rem 0 0; color: var(--muted); }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 1.5rem; box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 4px 16px rgb(0 0 0 / .04);
+  }
+  form { display: grid; gap: 1rem; }
+  label { display: grid; gap: .35rem; font-weight: 600; font-size: .9rem; }
+  input, select, button { font: inherit; border-radius: 8px; }
+  input, select {
+    width: 100%; padding: .6rem .75rem; border: 1px solid var(--border);
+    background: var(--card); color: var(--text);
+  }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    padding: .65rem 1rem; border: 0; background: var(--accent); color: #fff;
+    font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: var(--accent-hover); }
+  button:disabled { opacity: .6; cursor: progress; }
+  #result { margin-top: 1rem; padding: 1rem; border-radius: 8px; }
   #result[hidden] { display: none; }
-  #result.error { color: #b00020; }
+  #result.ok { background: var(--ok-bg); }
+  #result.error { background: var(--err-bg); color: var(--err); }
+  .short { display: flex; gap: .5rem; align-items: center; }
+  .short a { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--accent); }
+  .short button { padding: .4rem .8rem; font-size: .9rem; }
+  .meta { margin: .5rem 0 0; font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+  footer { margin-top: 1.25rem; font-size: .85rem; color: var(--muted); text-align: center; }
+  footer a { color: inherit; }
 </style>
 </head>
 <body>
-<h1>chota</h1>
-<p>Shorten a URL.</p>
-<form id="form">
-  <label>URL
-    <input id="url" type="url" required placeholder="https://example.com/a/long/path">
-  </label>
-  <label>Expires after
-    <select id="ttl">
-      <option value="">Never</option>
-      <option value="1">1 day</option>
-      <option value="7">7 days</option>
-      <option value="30">30 days</option>
-    </select>
-  </label>
-  <button type="submit">Shorten</button>
-</form>
-<div id="result" role="status" aria-live="polite" hidden></div>
+<main>
+  <header>
+    <h1>chota</h1>
+    <p>Shorten a URL. Links can expire, and redirects are served from a Redis cache.</p>
+  </header>
+  <section class="card">
+    <form id="form">
+      <label for="url">URL
+        <input id="url" type="url" required autocomplete="off" placeholder="https://example.com/a/long/path">
+      </label>
+      <label for="ttl">Expires after
+        <select id="ttl">
+          <option value="">Never</option>
+          <option value="1">1 day</option>
+          <option value="7">7 days</option>
+          <option value="30">30 days</option>
+        </select>
+      </label>
+      <button id="submit" type="submit">Shorten</button>
+    </form>
+    <div id="result" role="status" aria-live="polite" hidden></div>
+  </section>
+  <footer>
+    <a href="/swagger-ui.html">API docs</a> ·
+    <a href="https://github.com/cliffton/chota">Source on GitHub</a>
+  </footer>
+</main>
 <script>
   const form = document.getElementById('form');
+  const submit = document.getElementById('submit');
   const result = document.getElementById('result');
 
   function show(className) {
@@ -44,10 +97,33 @@
     return result;
   }
 
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  async function copyText(text, button) {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = 'Copied';
+    } catch {
+      button.textContent = 'Press Ctrl/Cmd+C';
+      const range = document.createRange();
+      range.selectNodeContents(button.previousElementSibling);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+  }
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const ttl = document.getElementById('ttl').value;
     const body = { url: document.getElementById('url').value, ttlDays: ttl ? Number(ttl) : null };
+    submit.disabled = true;
+    submit.textContent = 'Shortening…';
     try {
       const res = await fetch('/api/v1/links', {
         method: 'POST',
@@ -59,20 +135,23 @@
         show('error').textContent = data.detail || 'Request failed (' + res.status + ')';
         return;
       }
-      const box = show('');
-      const link = document.createElement('a');
+      const box = show('ok');
+      const row = el('div', 'short');
+      const link = el('a', '', data.shortUrl);
       link.href = data.shortUrl;
-      link.textContent = data.shortUrl;
-      const copy = document.createElement('button');
+      const copy = el('button', '', 'Copy');
       copy.type = 'button';
-      copy.textContent = 'Copy';
-      copy.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(data.shortUrl);
-        copy.textContent = 'Copied';
-      });
-      box.append(link, copy);
+      copy.addEventListener('click', () => copyText(data.shortUrl, copy));
+      row.append(link, copy);
+      const expires = data.expiresAt
+        ? 'Expires ' + new Date(data.expiresAt).toLocaleString()
+        : 'Never expires';
+      box.append(row, el('p', 'meta', '→ ' + data.url), el('p', 'meta', expires));
     } catch (e) {
       show('error').textContent = 'Network error: ' + e.message;
+    } finally {
+      submit.disabled = false;
+      submit.textContent = 'Shorten';
     }
   });
 </script>
