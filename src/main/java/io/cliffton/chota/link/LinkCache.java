@@ -1,8 +1,10 @@
 package io.cliffton.chota.link;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -11,7 +13,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Fail-soft Redis cache. Values are {@code <expiresAtEpochMillis or "-">|<url>} so a hit can be
- * re-checked against the application clock. Redis errors are logged and treated as a miss / no-op.
+ * re-checked against the application clock. Redis errors are logged and treated as a miss / no-op,
+ * and after a failure Redis is skipped entirely for {@link #BACKOFF} so a dead Redis does not add
+ * its client timeout to every request.
  */
 @Component
 public class LinkCache {
@@ -19,30 +23,62 @@ public class LinkCache {
 	private static final Logger log = LoggerFactory.getLogger(LinkCache.class);
 	private static final String PREFIX = "chota:link:";
 
-	private final StringRedisTemplate redis;
+	static final Duration BACKOFF = Duration.ofSeconds(5);
 
-	public LinkCache(StringRedisTemplate redis) {
+	private final StringRedisTemplate redis;
+	private final Clock clock;
+	/** Epoch millis until which Redis is bypassed; 0 when Redis is in use. */
+	private final AtomicLong bypassUntil = new AtomicLong();
+
+	public LinkCache(StringRedisTemplate redis, Clock clock) {
 		this.redis = redis;
+		this.clock = clock;
+	}
+
+	private boolean bypassed() {
+		long until = bypassUntil.get();
+		if (until == 0) {
+			return false;
+		}
+		if (clock.millis() < until) {
+			return true;
+		}
+		if (bypassUntil.compareAndSet(until, 0)) {
+			log.info("Retrying Redis after backoff");
+		}
+		return false;
+	}
+
+	private void startBypass() {
+		if (bypassUntil.getAndSet(clock.millis() + BACKOFF.toMillis()) == 0) {
+			log.warn("Redis failed; bypassing the cache for {}", BACKOFF);
+		}
 	}
 
 	public Optional<CachedLink> get(String code) {
+		if (bypassed()) {
+			return Optional.empty();
+		}
 		try {
 			String value = redis.opsForValue().get(PREFIX + code);
 			return value == null ? Optional.empty() : decode(value);
 		}
 		catch (DataAccessException e) {
-			log.warn("Redis get failed for code {}; treating as cache miss: {}", code, e.toString());
+			startBypass();
 			return Optional.empty();
 		}
 	}
 
 	public void put(String code, String url, Instant expiresAt, Duration ttl) {
+		if (bypassed()) {
+			return;
+		}
 		try {
 			String expiry = expiresAt == null ? "-" : Long.toString(expiresAt.toEpochMilli());
 			redis.opsForValue().set(PREFIX + code, expiry + "|" + url, ttl);
 		}
 		catch (DataAccessException e) {
-			log.warn("Redis put failed for code {}; continuing without cache: {}", code, e.toString());
+			startBypass();
 		}
 	}
 

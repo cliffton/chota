@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.cliffton.chota.TestcontainersConfig;
@@ -101,11 +104,11 @@ class LinkServiceIT {
 
 	@Test
 	void createThenResolve() {
-		double createdBefore = meters.counter("chota.links.created").count();
+		double createdBefore = meters.counter("chota.links.shortened").count();
 		long missesBefore = meters.timer("chota.redirect", "cache", "miss").count();
 		long hitsBefore = meters.timer("chota.redirect", "cache", "hit").count();
 		LinkView view = service.create("https://example.com", null);
-		assertThat(meters.counter("chota.links.created").count() - createdBefore).isEqualTo(1.0);
+		assertThat(meters.counter("chota.links.shortened").count() - createdBefore).isEqualTo(1.0);
 		assertThat(view.code()).hasSize(7);
 		assertThat(view.shortUrl()).isEqualTo(URI.create("http://localhost:8080/" + view.code()));
 		assertThat(service.resolve(view.code())).isEqualTo(URI.create("https://example.com"));
@@ -158,7 +161,20 @@ class LinkServiceIT {
 				.when(broken).set(any(), any(), any(Duration.class));
 
 		assertThat(service.resolve(code)).isEqualTo(URI.create("https://example.com"));
+		verify(broken, times(1)).get(any());
+		// within the backoff window Redis is not touched at all, not even by put
+		assertThat(service.resolve(code)).isEqualTo(URI.create("https://example.com"));
 		assertThat(service.create("https://example.org", null).code()).hasSize(7);
+		verify(broken, times(1)).get(any());
+		verify(broken, never()).set(any(), any(), any(Duration.class));
+		// after the window Redis is tried again
+		clock.advance(Duration.ofSeconds(6));
+		assertThat(service.resolve(code)).isEqualTo(URI.create("https://example.com"));
+		verify(broken, times(2)).get(any());
+		// leave no bypass window behind for other tests
+		org.mockito.Mockito.reset(redisSpy);
+		clock.advance(Duration.ofSeconds(6));
+		cache.get(code);
 	}
 
 	@Test

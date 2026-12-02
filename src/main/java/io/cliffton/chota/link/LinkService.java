@@ -49,7 +49,7 @@ public class LinkService {
 		for (int i = 0; i < attempts; i++) {
 			try {
 				LinkView view = toView(repository.saveAndFlush(Link.of(codes.next(), url, now, expiresAt)));
-				meters.counter("chota.links.created").increment();
+				meters.counter("chota.links.shortened").increment();
 				return view;
 			}
 			catch (DataIntegrityViolationException collision) {
