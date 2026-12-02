@@ -48,7 +48,7 @@ Cache-Control: no-store
 
 Read its metadata with `GET /api/v1/links/{code}` (200, or 404 if unknown or expired).
 
-URLs are stored and redirected in ASCII form: non-ASCII characters are percent-encoded, so `https://de.wikipedia.org/wiki/Straße` redirects to `https://de.wikipedia.org/wiki/Stra%C3%9Fe`, which is what a browser would request.
+URLs are stored and redirected in ASCII form: non-ASCII characters are percent-encoded, so `https://de.wikipedia.org/wiki/Straße` redirects to `https://de.wikipedia.org/wiki/Stra%C3%9Fe`, which is what a browser would request. Hostnames must already be ASCII: an internationalised domain such as `bücher.de`, or a host name containing `_`, is rejected with a 400 ("URL must have a host"), because Java's URI parser does not accept them. Convert the domain to its punycode form (`xn--bcher-kva.de`) first.
 
 Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`:
 
@@ -64,7 +64,7 @@ $ curl -X POST localhost:8080/api/v1/links -H 'content-type: application/json' \
 
 | Status | When |
 |---|---|
-| 400 | URL not absolute `http`/`https`, longer than 2,048 characters once percent-encoded, or pointing back at chota; `ttlDays` out of range; malformed JSON |
+| 400 | URL not absolute `http`/`https`, longer than 2,048 characters once percent-encoded, or pointing at chota's own host; `ttlDays` out of range; malformed JSON |
 | 404 | Unknown code, expired link, or any path that is not a well-formed code |
 | 500 | Unexpected server error. The body has a fixed message; the cause goes to the log only |
 | 503 | Database unavailable (a request that needs Postgres while it is down) |
@@ -155,7 +155,7 @@ In 2021 I added a CircleCI pipeline that built a Docker image, pushed it to AWS 
 **What changed and why:**
 
 - **Random codes with a unique index**, so links can't be enumerated and collisions are caught.
-- **Strict URL validation**: only absolute `http` and `https` URLs, at most 2,048 characters, and never a link back to chota itself.
+- **Strict URL validation**: only absolute `http` and `https` URLs, at most 2,048 characters, and not pointing at chota's own host. That check compares the configured host name only, so an alias such as `127.0.0.1` gets through; the worst case is a chain of redirects, since codes are random and links can't be edited.
 - **Expiry**, which is why redirects are 302 with `no-store`.
 - **A versioned JSON API** with RFC 9457 errors and an OpenAPI spec.
 - **A Redis cache** for the read-heavy redirect path, designed so Redis is optional.
