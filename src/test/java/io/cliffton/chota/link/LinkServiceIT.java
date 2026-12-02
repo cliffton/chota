@@ -1,0 +1,182 @@
+package io.cliffton.chota.link;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import io.cliffton.chota.TestcontainersConfig;
+import java.net.URI;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.Set;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+
+@SpringBootTest
+@Import({TestcontainersConfig.class, LinkServiceIT.TestClockConfig.class})
+class LinkServiceIT {
+
+	static class MutableClock extends Clock {
+		private volatile Instant now = Instant.now();
+
+		void reset() {
+			now = Instant.now();
+		}
+
+		void advance(Duration d) {
+			now = now.plus(d);
+		}
+
+		@Override
+		public ZoneId getZone() {
+			return ZoneOffset.UTC;
+		}
+
+		@Override
+		public Clock withZone(ZoneId zone) {
+			return this;
+		}
+
+		@Override
+		public Instant instant() {
+			return now;
+		}
+	}
+
+	@TestConfiguration(proxyBeanMethods = false)
+	static class TestClockConfig {
+		@Bean
+		@Primary
+		MutableClock testClock() {
+			return new MutableClock();
+		}
+	}
+
+	@Autowired LinkService service;
+	@Autowired LinkCache cache;
+	@Autowired MutableClock clock;
+	@Autowired JdbcTemplate jdbc;
+	@Autowired StringRedisTemplate redis;
+	@MockitoSpyBean CodeGenerator generator;
+	@MockitoSpyBean StringRedisTemplate redisSpy;
+
+	@BeforeEach
+	void clean() {
+		clock.reset();
+		jdbc.update("delete from link");
+		Set<String> keys = redis.keys("chota:link:*");
+		if (keys != null && !keys.isEmpty()) {
+			redis.delete(keys);
+		}
+	}
+
+	@AfterEach
+	void restoreClock() {
+		clock.reset();
+	}
+
+	private int rows() {
+		return jdbc.queryForObject("select count(*) from link", Integer.class);
+	}
+
+	@Test
+	void createThenResolve() {
+		LinkView view = service.create("https://example.com", null);
+		assertThat(view.code()).hasSize(7);
+		assertThat(view.shortUrl()).isEqualTo(URI.create("http://localhost:8080/" + view.code()));
+		assertThat(service.resolve(view.code())).isEqualTo(URI.create("https://example.com"));
+		assertThat(service.get(view.code()).code()).isEqualTo(view.code());
+	}
+
+	@Test
+	void resolveUsesCacheOnSecondCall() {
+		String code = service.create("https://example.com", null).code();
+		service.resolve(code);
+		assertThat(cache.get(code)).isPresent();
+		jdbc.update("delete from link");
+		assertThat(service.resolve(code)).isEqualTo(URI.create("https://example.com"));
+	}
+
+	@Test
+	void expiredLinkIsNotServedFromCache() {
+		String code = service.create("https://example.com", 1).code();
+		service.resolve(code);
+		assertThat(cache.get(code)).isPresent();
+		clock.advance(Duration.ofDays(1).plusSeconds(1));
+		assertThatThrownBy(() -> service.resolve(code)).isInstanceOf(LinkNotFoundException.class);
+		assertThatThrownBy(() -> service.get(code)).isInstanceOf(LinkNotFoundException.class);
+	}
+
+	@Test
+	void cacheTtlIsCappedToTimeToExpiry() {
+		String code = service.create("https://example.com", 1).code();
+		service.resolve(code);
+		Long ttl = redis.getExpire("chota:link:" + code);
+		assertThat(ttl).isPositive().isLessThanOrEqualTo(3600L);
+		jdbc.update("update link set expires_at = ?::timestamptz where code = ?",
+				clock.instant().plusSeconds(30).toString(), code);
+		redis.delete("chota:link:" + code);
+		service.resolve(code);
+		assertThat(redis.getExpire("chota:link:" + code)).isBetween(1L, 30L);
+	}
+
+	@Test
+	void resolveFallsBackToDatabaseWhenCacheFails() {
+		String code = service.create("https://example.com", null).code();
+		@SuppressWarnings("unchecked")
+		ValueOperations<String, String> broken = mock(ValueOperations.class);
+		when(broken.get(any())).thenThrow(new RedisConnectionFailureException("down"));
+		doReturn(broken).when(redisSpy).opsForValue();
+		org.mockito.Mockito.doThrow(new RedisConnectionFailureException("down"))
+				.when(broken).set(any(), any(), any(Duration.class));
+
+		assertThat(service.resolve(code)).isEqualTo(URI.create("https://example.com"));
+		assertThat(service.create("https://example.org", null).code()).hasSize(7);
+	}
+
+	@Test
+	void createRetriesOnCollision() {
+		String existing = service.create("https://example.com", null).code();
+		int before = rows();
+		doReturn(existing).doReturn("zzzzzz1").when(generator).next();
+		LinkView view = service.create("https://example.org", null);
+		assertThat(view.code()).isEqualTo("zzzzzz1");
+		assertThat(rows()).isEqualTo(before + 1);
+	}
+
+	@Test
+	void createGivesUpAfterMaxRetries() {
+		String existing = service.create("https://example.com", null).code();
+		int before = rows();
+		doReturn(existing).when(generator).next();
+		assertThatThrownBy(() -> service.create("https://example.org", null))
+				.isInstanceOf(CodeSpaceExhaustedException.class);
+		assertThat(rows()).isEqualTo(before);
+	}
+
+	@Test
+	void rejectsTtlOutOfRange() {
+		assertThatThrownBy(() -> service.create("https://example.com", 0))
+				.isInstanceOf(IllegalArgumentException.class);
+		assertThatThrownBy(() -> service.create("https://example.com", 366))
+				.isInstanceOf(IllegalArgumentException.class);
+	}
+}
